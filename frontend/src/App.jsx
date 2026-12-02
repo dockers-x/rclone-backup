@@ -52,9 +52,10 @@ const routes = [
   ["history", "history", History],
 ];
 function currentPage() {
-  const key =
-    location.hash.slice(1) || location.pathname.replace(/^\/+|\/+$/g, "");
-  return routes.some(([page]) => page === key) ? key : "plans";
+  const hash = location.hash.slice(1);
+  const path = location.pathname.replace(/^\/+|\/+$/g, "");
+  if (routes.some(([page]) => page === hash)) return hash;
+  return routes.some(([page]) => page === path) ? path : "plans";
 }
 export default function App() {
   const [language, setLanguage] = useState(() =>
@@ -120,7 +121,11 @@ export default function App() {
       );
       if (request !== sequence.current) return;
       setData({
-        status: { ...status, version: health.version },
+        status: {
+          ...status,
+          version: health.version,
+          rcloneVersion: health.rclone_version,
+        },
         plans,
         runs,
         remotes: remoteResponse.remotes || [],
@@ -161,7 +166,7 @@ export default function App() {
     };
     window.addEventListener("popstate", onPop);
     window.addEventListener("hashchange", onPop);
-    if (location.hash)
+    if (routes.some(([page]) => location.hash === `#${page}`))
       history.replaceState(null, "", `/${currentPage()}${location.search}`);
     return () => {
       window.removeEventListener("popstate", onPop);
@@ -212,25 +217,42 @@ export default function App() {
     navigate,
   };
   const ready = data?.status.rclone_ready && !data?.status.rclone_quarantined;
+  const serviceLabel =
+    error && !data
+      ? say("连接失败", "Connection failed")
+      : !data
+        ? say("正在连接", "Connecting")
+        : t(
+            ready
+              ? "serviceOnline"
+              : data.status.rclone_quarantined
+                ? "rcloneQuarantined"
+                : "schedulerWaiting",
+          );
+  const pageDescription = {
+    accounts: t("accountBoundary"),
+    notifications: t("globalNotificationHint"),
+    templates: t("templateLibraryHint"),
+    history: say(
+      "查看最近 50 次运行的状态、进度和日志。",
+      "View status, progress, and logs for the 50 most recent runs.",
+    ),
+  }[page];
   const nav = (
     <>
       <div className="brand">
         <span className="brand-mark">
           <Archive size={23} />
         </span>
-        <div>
-          <strong title={siteName}>{siteName}</strong>
-          <small>{say("备份工作空间", "Backup workspace")}</small>
-        </div>
+        <strong title={siteName}>{siteName}</strong>
       </div>
-      <div className="nav-label">{say("工作空间", "WORKSPACE")}</div>
       <nav aria-label={t("primaryNavigation")}>
         {routes.map(([key, label, Icon]) => (
           <a
             key={key}
             href={`/${key}`}
             aria-current={page === key ? "page" : undefined}
-            className={`nav-item ${page === key ? "selected" : ""}`}
+            className="nav-item"
             onClick={(event) => {
               if (
                 event.ctrlKey ||
@@ -246,23 +268,28 @@ export default function App() {
           >
             <Icon size={18} />
             <span>{t(label)}</span>
-            {key === "plans" && data && <small>{data.plans.length}</small>}
           </a>
         ))}
       </nav>
       <div className="sidebar-bottom">
         <div className="service-status">
           <BadgeStatus ready={ready} />
-          <span>
-            {data
-              ? t(ready ? "serviceOnline" : "schedulerWaiting")
-              : say("正在连接", "Connecting")}
-          </span>
+          <span>{serviceLabel}</span>
         </div>
-        <div className="version-line">
-          <span>rclone</span>
-          <span>v{data?.status.version || "2.3.0"}</span>
-        </div>
+        {data && (
+          <dl className="version-list">
+            <div>
+              <dt>{say("应用版本", "App version")}</dt>
+              <dd>v{data.status.version}</dd>
+            </div>
+            {data.status.rcloneVersion && (
+              <div>
+                <dt>rclone</dt>
+                <dd>{data.status.rcloneVersion}</dd>
+              </div>
+            )}
+          </dl>
+        )}
         <a
           className="docs-link"
           href="/api/docs"
@@ -286,18 +313,22 @@ export default function App() {
             <aside className="sidebar">{nav}</aside>
             <div className="workspace">
               <header className="topbar">
-                <div className="breadcrumbs">
+                <div className="topbar-context">
                   <IconButton
                     icon={Menu}
                     label={t("menuOpen")}
                     className="icon-button mobile-menu"
+                    aria-haspopup="dialog"
+                    aria-expanded={menu}
                     onClick={() => setMenu(true)}
                   />
-                  <span className="breadcrumb-root">
-                    {say("工作空间", "Workspace")}
+                  <span className="topbar-brand" title={siteName}>
+                    {siteName}
                   </span>
-                  <span className="breadcrumb-divider">/</span>
-                  <span>{t(routes.find(([key]) => key === page)?.[1])}</span>
+                  <div className="topbar-status">
+                    <BadgeStatus ready={ready} />
+                    <span>{serviceLabel}</span>
+                  </div>
                 </div>
                 <div className="top-actions">
                   <label className="world-picker">
@@ -348,23 +379,7 @@ export default function App() {
                     <h1 ref={heading} tabIndex={-1}>
                       {t(routes.find(([key]) => key === page)?.[1])}
                     </h1>
-                    <p>
-                      {
-                        {
-                          plans: say(
-                            "管理数据源、备份目标和自动运行计划。",
-                            "Your sources, destinations, and automated schedules.",
-                          ),
-                          accounts: t("accountBoundary"),
-                          notifications: t("globalNotificationHint"),
-                          templates: t("templateLibraryHint"),
-                          history: say(
-                            "查看最近 50 次运行的状态、进度和完整日志。",
-                            "Status, progress, and full logs for the 50 most recent runs.",
-                          ),
-                        }[page]
-                      }
-                    </p>
+                    {pageDescription && <p>{pageDescription}</p>}
                   </div>
                   <div className="page-actions">
                     {page === "plans" && (
@@ -402,7 +417,7 @@ export default function App() {
                   )}
                 </ErrorNotice>
                 {!data ? (
-                  <Loading />
+                  !error && <Loading />
                 ) : (
                   <>
                     <div hidden={page !== "plans"}>
@@ -423,12 +438,6 @@ export default function App() {
                   </>
                 )}
               </main>
-              <footer className="workspace-footer">
-                <span>Rclone Backup</span>
-                <span>
-                  {say("数据在你手中。", "Your data, in your hands.")}
-                </span>
-              </footer>
             </div>
           </div>
           {menu && (

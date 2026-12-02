@@ -1,0 +1,112 @@
+name: Update upstream rclone
+
+on:
+  schedule:
+    - cron: '27 4 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: upstream-rclone-update
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: github.repository == 'dockers-x/rclone-backup' && github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    outputs:
+      release_tag: ${{ steps.update.outputs.release_tag || steps.check.outputs.release_tag }}
+      candidate: ${{ steps.update.outputs.candidate }}
+      base: ${{ steps.update.outputs.base }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Check the latest stable rclone release
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version = "\([0-9.]*\)"$/\1/p' Cargo.toml)
+          tag="v${version}"
+          tagged_commit=$(git rev-parse --verify --quiet "$tag^{commit}" || true)
+          if [[ -n $tagged_commit ]] && git merge-base --is-ancestor "$tagged_commit" HEAD &&
+             [[ $(git show -s --format=%s "$tagged_commit") == 'chore(rclone): update to '* ]]; then
+            latest=$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name)
+            if [[ $(printf '%s\n' "$latest" "$tag" | sort -V | tail -n1) == "$tag" && $latest != "$tag" ]]; then
+              echo "release_tag=$tag" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+
+          current=$(sed -n 's|^FROM rclone/rclone:\([0-9.]*\)$|\1|p' Dockerfile)
+          upstream=$(gh api repos/rclone/rclone/releases/latest --jq .tag_name)
+          upstream=${upstream#v}
+          [[ $current =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $upstream =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if [[ $upstream == "$current" || $(printf '%s\n' "$current" "$upstream" | sort -V | tail -n1) != "$upstream" ]]; then
+            echo "Already using rclone $current (upstream stable: $upstream)."
+            exit 0
+          fi
+
+          echo "current=$current" >> "$GITHUB_OUTPUT"
+          echo "upstream=$upstream" >> "$GITHUB_OUTPUT"
+
+      - if: steps.check.outputs.upstream != ''
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.99.1
+      - if: steps.check.outputs.upstream != ''
+        uses: actions/setup-node@v7
+        with:
+          node-version: 25
+      - if: steps.check.outputs.upstream != ''
+        uses: docker/setup-buildx-action@v4
+      - name: Prepare release candidate
+        if: steps.check.outputs.upstream != ''
+        id: update
+        env:
+          CURRENT: ${{ steps.check.outputs.current }}
+          UPSTREAM: ${{ steps.check.outputs.upstream }}
+        run: |
+          set -euo pipefail
+          docker buildx imagetools inspect --raw "docker.io/rclone/rclone:$UPSTREAM" \
+            | jq -e '[.manifests[]?.platform | select(.os == "linux") | .architecture] | contains(["amd64", "arm64"])'
+          base=$(git rev-parse HEAD)
+          sed -i "s|^FROM rclone/rclone:$CURRENT$|FROM rclone/rclone:$UPSTREAM|" Dockerfile
+          version=$(bash .github/scripts/bump-version.sh)
+          if git show-ref --verify --quiet "refs/tags/v$version"; then
+            echo "Release tag v$version already exists." >&2
+            exit 1
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add --update
+          git commit -m "chore(rclone): update to $UPSTREAM"
+          git push --force-with-lease origin HEAD:refs/heads/automation/rclone
+          {
+            echo "release_tag=v$version"
+            echo "candidate=$(git rev-parse HEAD)"
+            echo "base=$base"
+          } >> "$GITHUB_OUTPUT"
+
+  release:
+    needs: prepare
+    if: needs.prepare.outputs.release_tag != ''
+    permissions:
+      contents: write
+      checks: write
+      packages: write
+    uses: ./.github/workflows/docker-publish.yml
+    with:
+      release_tag: ${{ needs.prepare.outputs.release_tag }}
+      candidate: ${{ needs.prepare.outputs.candidate }}
+      base: ${{ needs.prepare.outputs.base }}
+    secrets:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}

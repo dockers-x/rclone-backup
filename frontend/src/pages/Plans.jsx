@@ -7,21 +7,13 @@ import {
   Play,
   Pencil,
   Trash2,
-  Plus,
   ArrowRight,
   Search,
   Folder,
   ShieldCheck,
 } from "lucide-react";
 import { useApp } from "../App";
-import {
-  Badge,
-  Button,
-  IconButton,
-  Empty,
-  Tabs,
-  ErrorNotice,
-} from "../components/ui";
+import { Badge, Button, IconButton, Empty, Tabs } from "../components/ui";
 import { api } from "../lib/api";
 export function PlansPage() {
   const {
@@ -46,12 +38,17 @@ export function PlansPage() {
     .filter((run) => ["success", "failed"].includes(run.status));
   const rate = recent.length
     ? `${Math.round((recent.filter((run) => run.status === "success").length / recent.length) * 100)}%`
-    : "—";
+    : "–";
   const ready = status.rclone_ready && !status.rclone_quarantined;
+  const term = query.trim().toLocaleLowerCase();
   const selected = plans.filter(
     (plan) =>
       (filter === 0 || plan.enabled === (filter === 1)) &&
-      plan.name.toLocaleLowerCase().includes(query.toLocaleLowerCase()),
+      [
+        plan.name,
+        ...plan.sources.flatMap(({ name, path }) => [name, path]),
+        ...plan.remotes.map(({ name, directory }) => `${name}:${directory}`),
+      ].some((value) => value.toLocaleLowerCase().includes(term)),
   );
   return (
     <>
@@ -87,101 +84,123 @@ export function PlansPage() {
           [
             HardDrive,
             t("activePlans"),
-            plans.filter((p) => p.enabled).length,
-            t("automatic"),
-            "blue",
+            plans.filter((plan) => plan.enabled).length,
           ],
           [
             Check,
-            t("last24"),
-            metrics?.successful_runs_24h ?? "—",
-            t("successRuns"),
-            "green",
+            say("近 24 小时成功", "24h successes"),
+            metrics?.successful_runs_24h ?? "–",
           ],
-          [ShieldCheck, t("successRate"), rate, t("recentRuns"), "yellow"],
-          [Globe2, t("destinations"), remotes.length, "rclone", "red"],
-        ].map(([Icon, label, value, hint, color]) => (
-          <article className={`metric ${color}`} key={label}>
+          [
+            ShieldCheck,
+            t("successRate"),
+            rate,
+            say(
+              `最近 ${recent.length} 次已结束运行`,
+              `Last ${recent.length} completed runs`,
+            ),
+          ],
+          [Globe2, t("storageAccounts"), remotes.length],
+        ].map(([Icon, label, value, hint]) => (
+          <div className="metric" key={label}>
             <div className="metric-top">
+              <Icon size={17} />
               <span>{label}</span>
-              <Icon size={18} />
             </div>
             <strong>{value}</strong>
-            <small>{hint}</small>
-          </article>
+            {hint && recent.length > 0 && <small>{hint}</small>}
+          </div>
         ))}
       </section>
-      <section className="content-section">
-        <div className="section-toolbar">
-          <Tabs
-            tabs={[
-              say("全部方案", "All plans"),
-              t("enabledBadge"),
-              t("disabledBadge"),
-            ]}
-            value={filter}
-            onChange={setFilter}
-            label={t("backupPlans")}
-            panels={[null, null, null]}
-          />
-          <label className="search-field">
-            <Search size={16} />
-            <input
-              aria-label={say("搜索方案", "Search plans")}
-              placeholder={say("搜索方案…", "Search plans…")}
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-            />
-          </label>
+      <section className="content-section" aria-labelledby="plan-list-title">
+        <div className="list-heading">
+          <h2 id="plan-list-title">{say("方案列表", "Plan list")}</h2>
+          <span className="list-count" role="status">
+            <span className="sr-only">
+              {say("匹配方案", "Matching plans")}{" "}
+            </span>
+            {selected.length} / {plans.length}
+          </span>
         </div>
+        {plans.length > 0 && (
+          <div className="section-toolbar">
+            <Tabs
+              tabs={[
+                say("全部方案", "All plans"),
+                t("enabledBadge"),
+                t("disabledBadge"),
+              ]}
+              value={filter}
+              onChange={setFilter}
+              label={t("backupPlans")}
+              panels={[null, null, null]}
+            />
+            <label className="search-field">
+              <Search size={16} />
+              <input
+                type="search"
+                aria-label={say(
+                  "搜索方案名称、来源或目标",
+                  "Search plans by name, source, or destination",
+                )}
+                placeholder={say(
+                  "搜索名称、来源或目标",
+                  "Search name, source, or destination",
+                )}
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+            </label>
+          </div>
+        )}
         {!plans.length ? (
-          <Empty title={t("noPlans")} hint={t("noPlansHint")}>
-            <Button variant="primary" onClick={() => openPlan()}>
-              <Plus size={16} />
-              {t("createPlan")}
-            </Button>
-          </Empty>
+          <Empty title={t("noPlans")} hint={t("noPlansHint")} />
         ) : !selected.length ? (
           <Empty title={say("没有匹配的方案", "No matching plans")} />
         ) : (
-          <div className="plan-grid">
+          <div className="plan-list">
             {selected.map((plan) => (
-              <article className="plan-card" key={plan.id}>
-                <div className="plan-top">
+              <article className="plan-row" key={plan.id}>
+                <div className="plan-overview">
                   <span className="object-icon">
-                    <Folder size={22} />
+                    <Folder size={19} />
                   </span>
+                  <div>
+                    <h3>{plan.name}</h3>
+                    <div className="plan-schedule">
+                      <Clock3 size={14} />
+                      <code>{plan.schedule}</code>
+                      <span>{plan.timezone}</span>
+                    </div>
+                  </div>
                   <Badge status={plan.enabled ? "success" : "muted"}>
                     {t(plan.enabled ? "enabledBadge" : "disabledBadge")}
                   </Badge>
                 </div>
-                <h2>{plan.name}</h2>
-                <div className="plan-schedule">
-                  <Clock3 size={14} />
-                  <code>{plan.schedule}</code>
-                  <span>{plan.timezone}</span>
-                </div>
-                <div className="plan-paths">
+                <dl className="plan-paths">
                   <div>
-                    <span>{t("source")}</span>
-                    <strong title={plan.sources.map((s) => s.path).join("\n")}>
-                      {plan.sources.map((s) => s.name).join(", ")}
-                    </strong>
-                  </div>
-                  <div>
-                    <span>{t("target")}</span>
-                    <strong
-                      title={plan.remotes
-                        .map((r) => `${r.name}:${r.directory}`)
+                    <dt>{t("source")}</dt>
+                    <dd
+                      title={plan.sources
+                        .map((source) => source.path)
                         .join("\n")}
                     >
-                      {plan.remotes.map((r) => r.name).join(", ")}
-                    </strong>
+                      {plan.sources
+                        .map((source) => source.name || source.path)
+                        .join(", ")}
+                    </dd>
                   </div>
-                </div>
+                  <div>
+                    <dt>{t("target")}</dt>
+                    <dd>
+                      {plan.remotes
+                        .map(({ name, directory }) => `${name}:${directory}`)
+                        .join(", ")}
+                    </dd>
+                  </div>
+                </dl>
                 <div className="plan-footer">
                   <Button
-                    variant="primary"
                     disabled={!ready}
                     busy={pending === plan.id}
                     onClick={async () => {

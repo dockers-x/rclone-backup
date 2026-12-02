@@ -139,11 +139,15 @@ cargo test --workspace --all-targets --all-features --locked
 cargo run -- serve
 ```
 
-The container image bundles rclone 1.75.2. Releases publish `linux/amd64` and `linux/arm64` images to Docker Hub and GHCR.
+The runtime image bundles the rclone version pinned in [`Dockerfile`](Dockerfile). Releases publish `linux/amd64` and `linux/arm64` images to Docker Hub and GHCR.
 
-Before tagging a release, update every workspace package version and the image examples in this README and `docker-compose.yml`. Run `cargo update --workspace --offline` to synchronize `Cargo.lock` without upgrading registry dependencies, then run the checks above and `npm ci --prefix frontend`, `npm test --prefix frontend`, `npm run build --prefix frontend`, `npm audit --prefix frontend --omit=dev`, and `cargo audit`. Commit the synchronized files before pushing the matching `vX.Y.Z` tag.
+### Release workflow
 
-To rebuild an existing release tag without moving it, run `gh workflow run docker-publish.yml --ref main -f release_tag=vX.Y.Z`. The workflow checks out that tag, verifies its version, and labels the images with its actual commit.
+[Update upstream rclone](.github/workflows/rclone-update.yml) checks the latest stable rclone release daily at 04:27 UTC. You can also run `gh workflow run rclone-update.yml --ref main`. When Docker Hub has both architectures, the workflow stages a patch version bump and checks the source and both native containers. Once they pass, it fast-forwards `main` and creates the release tag in a single Git push. Both registry indexes must pass verification before the workflow creates the GitHub Release. A failed publication can resume on the next scheduled run while that version is current on `main`.
+
+For a manual patch release, run `bash .github/scripts/bump-version.sh` to synchronize the Rust, frontend and deployment versions. Run the Rust checks above, `cargo audit`, `npm ci --prefix frontend`, `npm test --prefix frontend`, `npm run build --prefix frontend`, and `npm audit --prefix frontend --omit=dev`. Commit the generated assets and version changes before pushing the matching `vX.Y.Z` tag.
+
+To retry publication or rebuild an existing tag, run `gh workflow run docker-publish.yml --ref main -f release_tag=vX.Y.Z`. The workflow builds the tagged commit and verifies that its application version matches. Historical rebuilds update the exact version tag in both registries.
 
 ## License
 
